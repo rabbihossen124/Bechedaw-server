@@ -5,6 +5,7 @@ import { env } from './config/env.js';
 import { globalErrorHandler } from './middlewares/error.middleware.js';
 import { notFoundHandler } from './middlewares/notFound.middleware.js';
 import { healthRoutes } from './modules/health/health.routes.js';
+import { sellerApplicationRoutes } from './modules/sellerApplication/sellerApplication.routes.js';
 import { userRoutes } from './modules/user/user.routes.js';
 
 const app = express();
@@ -43,6 +44,7 @@ app.get('/', (_req, res) => {
 
 app.use('/api/v1/health', healthRoutes);
 app.use('/api/v1/users', userRoutes);
+app.use('/api/v1/seller-applications', sellerApplicationRoutes);
 
 app.use(notFoundHandler);
 app.use(globalErrorHandler);
