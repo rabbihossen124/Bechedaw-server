@@ -15,3 +15,9 @@ export const updateProfileSchema = z.object({
     businessDescription: z.string().trim().max(500).optional(),
   }),
 });
+
+export const toggleBanSchema = z.object({
+  body: z.object({
+    isBanned: z.boolean(),
+  }),
+});

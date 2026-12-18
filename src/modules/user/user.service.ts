@@ -2,7 +2,7 @@ import { ObjectId } from 'mongodb';
 import { collections, getDb } from '../../config/db.js';
 import { UserRole } from '../../types/index.js';
 import { ApiError } from '../../utils/ApiError.js';
-import { IUpdateProfilePayload, IUserDocument } from './user.interface.js';
+import { IUpdateProfilePayload, IUserDocument, IUserListQuery } from './user.interface.js';
 
 export function toObjectId(id: string, label = 'ID'): ObjectId {
   if (!ObjectId.isValid(id)) {
@@ -141,4 +141,127 @@ export async function toggleWishlistItem(userId: string, listingId: string) {
     added: !exists,
     wishlist: updated?.wishlist || [],
   };
+}
+
+export async function getAllUsers(query: IUserListQuery) {
+  const db = getDb();
+  const page = Math.max(1, Number(query.page) || 1);
+  const limit = Math.min(50, Math.max(1, Number(query.limit) || 10));
+  const skip = (page - 1) * limit;
+
+  const filter: Record<string, unknown> = {};
+  if (query.role) {
+    filter.role = query.role;
+  }
+  if (query.search?.trim()) {
+    const regex = new RegExp(query.search.trim(), 'i');
+    filter.$or = [{ name: regex }, { email: regex }];
+  }
+
+  const col = db.collection<IUserDocument>(collections.users);
+  const [docs, total] = await Promise.all([
+    col.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).toArray(),
+    col.countDocuments(filter),
+  ]);
+
+  return {
+    users: docs.map(sanitizeUser),
+    meta: {
+      page,
+      limit,
+      total,
+      totalPages: Math.ceil(total / limit) || 1,
+    },
+  };
+}
+
+export async function getUserDetailsById(targetUserId: string) {
+  const db = getDb();
+  const objectId = toObjectId(targetUserId, 'user ID');
+
+  const userDoc = await db.collection<IUserDocument>(collections.users).findOne({ _id: objectId });
+  if (!userDoc) {
+    throw new ApiError(404, 'User not found');
+  }
+
+  const orders = await db
+    .collection(collections.orders)
+    .find({
+      $or: [{ buyerId: objectId }, { buyerId: targetUserId }],
+    })
+    .sort({ createdAt: -1 })
+    .toArray();
+
+  return {
+    user: sanitizeUser(userDoc),
+    orders,
+  };
+}
+
+export async function setUserBanStatus(
+  targetUserId: string,
+  adminUserId: string,
+  isBanned: boolean,
+) {
+  if (targetUserId === adminUserId) {
+    throw new ApiError(400, 'Admin cannot ban their own account');
+  }
+
+  const db = getDb();
+  const objectId = toObjectId(targetUserId, 'user ID');
+
+  const target = await db.collection<IUserDocument>(collections.users).findOne({ _id: objectId });
+  if (!target) {
+    throw new ApiError(404, 'User not found');
+  }
+  if (target.role === 'admin') {
+    throw new ApiError(403, 'Cannot ban another admin account');
+  }
+
+  const updated = await db
+    .collection<IUserDocument>(collections.users)
+    .findOneAndUpdate(
+      { _id: objectId },
+      { $set: { isBanned, updatedAt: new Date() } },
+      { returnDocument: 'after' },
+    );
+
+  if (!updated) {
+    throw new ApiError(404, 'User not found');
+  }
+
+  return sanitizeUser(updated);
+}
+
+export async function promoteUserToSeller(targetUserId: string) {
+  const db = getDb();
+  const objectId = toObjectId(targetUserId, 'user ID');
+
+  const target = await db.collection<IUserDocument>(collections.users).findOne({ _id: objectId });
+  if (!target) {
+    throw new ApiError(404, 'User not found');
+  }
+  if (target.role === 'admin') {
+    throw new ApiError(400, 'Admin account cannot be converted to seller');
+  }
+
+  const updated = await db
+    .collection<IUserDocument>(collections.users)
+    .findOneAndUpdate(
+      { _id: objectId },
+      {
+        $set: {
+          role: 'seller',
+          sellerStatus: 'approved',
+          updatedAt: new Date(),
+        },
+      },
+      { returnDocument: 'after' },
+    );
+
+  if (!updated) {
+    throw new ApiError(404, 'User not found');
+  }
+
+  return sanitizeUser(updated);
 }

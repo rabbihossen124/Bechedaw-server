@@ -27,3 +27,10 @@ export interface IUpdateProfilePayload {
   businessName?: string;
   businessDescription?: string;
 }
+
+export interface IUserListQuery {
+  search?: string;
+  role?: UserRole;
+  page?: number;
+  limit?: number;
+}
