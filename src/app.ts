@@ -1,0 +1,48 @@
+import cors from 'cors';
+import express, { NextFunction, Request, Response } from 'express';
+import { connectDatabase } from './config/db.js';
+import { env } from './config/env.js';
+import { globalErrorHandler } from './middlewares/error.middleware.js';
+import { notFoundHandler } from './middlewares/notFound.middleware.js';
+import { healthRoutes } from './modules/health/health.routes.js';
+
+const app = express();
+
+app.use(
+  cors({
+    origin: env.clientUrls,
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+  }),
+);
+
+app.use(express.json({ limit: '2mb' }));
+app.use(express.urlencoded({ extended: true }));
+
+app.use(async (req: Request, _res: Response, next: NextFunction) => {
+  if (req.path === '/' || req.path.startsWith('/api/v1/health')) {
+    next();
+    return;
+  }
+  try {
+    await connectDatabase();
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/', (_req, res) => {
+  res.status(200).json({
+    success: true,
+    message: 'Bechedaw.com API',
+  });
+});
+
+app.use('/api/v1/health', healthRoutes);
+
+app.use(notFoundHandler);
+app.use(globalErrorHandler);
+
+export default app;
