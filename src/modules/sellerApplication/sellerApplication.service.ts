@@ -2,12 +2,14 @@ import { collections, getDb } from '../../config/db.js';
 import { UserRole } from '../../types/index.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { IUserDocument } from '../user/user.interface.js';
-import { toObjectId } from '../user/user.service.js';
+import { sanitizeUser, toObjectId } from '../user/user.service.js';
 import {
   IReviewSellerAppPayload,
   ISellerApplicationDocument,
   ISellerApplicationQuery,
+  ISellerListQuery,
   ISubmitSellerAppPayload,
+  IUpdateSellerStatusPayload,
 } from './sellerApplication.interface.js';
 
 export async function submitSellerApplication(
@@ -220,4 +222,122 @@ export async function reviewSellerApplication(
   }
 
   return updatedApplication;
+}
+
+export async function getAllSellers(query: ISellerListQuery) {
+  const db = getDb();
+  const page = Math.max(1, Number(query.page) || 1);
+  const limit = Math.min(50, Math.max(1, Number(query.limit) || 10));
+  const skip = (page - 1) * limit;
+
+  const filter: Record<string, unknown> = { role: 'seller' };
+  if (query.sellerStatus) {
+    filter.sellerStatus = query.sellerStatus;
+  }
+  if (query.search?.trim()) {
+    const regex = new RegExp(query.search.trim(), 'i');
+    filter.$or = [{ name: regex }, { email: regex }, { businessName: regex }];
+  }
+
+  const usersCol = db.collection<IUserDocument>(collections.users);
+  const [sellers, total] = await Promise.all([
+    usersCol.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).toArray(),
+    usersCol.countDocuments(filter),
+  ]);
+
+  return {
+    sellers: sellers.map(sanitizeUser),
+    meta: {
+      page,
+      limit,
+      total,
+      totalPages: Math.ceil(total / limit) || 1,
+    },
+  };
+}
+
+export async function getSellerDetailsById(sellerId: string) {
+  const db = getDb();
+  const sellerObjectId = toObjectId(sellerId, 'seller ID');
+
+  const seller = await db
+    .collection<IUserDocument>(collections.users)
+    .findOne({ _id: sellerObjectId, role: 'seller' });
+
+  if (!seller) {
+    throw new ApiError(404, 'Seller not found');
+  }
+
+  const [listings, sales, application] = await Promise.all([
+    db
+      .collection(collections.listings)
+      .find({ $or: [{ sellerId: sellerObjectId }, { sellerId }] })
+      .sort({ createdAt: -1 })
+      .toArray(),
+    db
+      .collection(collections.orders)
+      .find({ $or: [{ sellerId: sellerObjectId }, { sellerId }] })
+      .sort({ createdAt: -1 })
+      .toArray(),
+    db
+      .collection<ISellerApplicationDocument>(collections.sellerApplications)
+      .find({ userId: sellerObjectId })
+      .sort({ createdAt: -1 })
+      .limit(1)
+      .next(),
+  ]);
+
+  return {
+    seller: sanitizeUser(seller),
+    application,
+    listings,
+    sales,
+  };
+}
+
+export async function updateSellerStatus(
+  sellerId: string,
+  adminId: string,
+  payload: IUpdateSellerStatusPayload,
+) {
+  const db = getDb();
+  const sellerObjectId = toObjectId(sellerId, 'seller ID');
+  const adminObjectId = toObjectId(adminId, 'admin ID');
+
+  const seller = await db
+    .collection<IUserDocument>(collections.users)
+    .findOne({ _id: sellerObjectId, role: 'seller' });
+
+  if (!seller) {
+    throw new ApiError(404, 'Seller not found');
+  }
+
+  const updates: Record<string, unknown> = { updatedAt: new Date() };
+  if (payload.sellerStatus !== undefined) updates.sellerStatus = payload.sellerStatus;
+  if (payload.isBanned !== undefined) updates.isBanned = payload.isBanned;
+
+  const updatedSeller = await db
+    .collection<IUserDocument>(collections.users)
+    .findOneAndUpdate({ _id: sellerObjectId }, { $set: updates }, { returnDocument: 'after' });
+
+  if (!updatedSeller) {
+    throw new ApiError(404, 'Seller not found');
+  }
+
+  if (payload.sellerStatus === 'approved' || payload.sellerStatus === 'rejected') {
+    await db
+      .collection<ISellerApplicationDocument>(collections.sellerApplications)
+      .updateMany(
+        { userId: sellerObjectId, status: 'pending' },
+        {
+          $set: {
+            status: payload.sellerStatus,
+            reviewedBy: adminObjectId,
+            reviewedAt: new Date(),
+          },
+        },
+      );
+  }
+
+  return sanitizeUser(updatedSeller);
 }

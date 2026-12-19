@@ -58,3 +58,45 @@ export const reviewApplication = asyncHandler(async (req: Request, res: Response
     data,
   });
 });
+
+export const getAllSellers = asyncHandler(async (req: Request, res: Response) => {
+  const statusParam = req.query.sellerStatus ? String(req.query.sellerStatus) : undefined;
+  const result = await sellerAppService.getAllSellers({
+    sellerStatus: statusParam as SellerStatus | undefined,
+    search: req.query.search ? String(req.query.search) : undefined,
+    page: req.query.page ? Number(req.query.page) : 1,
+    limit: req.query.limit ? Number(req.query.limit) : 10,
+  });
+
+  sendResponse(res, {
+    statusCode: 200,
+    success: true,
+    message: 'Sellers retrieved successfully',
+    meta: result.meta,
+    data: result.sellers,
+  });
+});
+
+export const getSellerDetails = asyncHandler(async (req: Request, res: Response) => {
+  const data = await sellerAppService.getSellerDetailsById(String(req.params.id));
+  sendResponse(res, {
+    statusCode: 200,
+    success: true,
+    message: 'Seller details retrieved successfully',
+    data,
+  });
+});
+
+export const updateSellerStatus = asyncHandler(async (req: Request, res: Response) => {
+  const data = await sellerAppService.updateSellerStatus(
+    String(req.params.id),
+    req.user!.id,
+    req.body,
+  );
+  sendResponse(res, {
+    statusCode: 200,
+    success: true,
+    message: 'Seller status updated successfully',
+    data,
+  });
+});

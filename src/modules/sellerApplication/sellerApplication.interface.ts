@@ -28,3 +28,15 @@ export interface ISellerApplicationQuery {
   page?: number;
   limit?: number;
 }
+
+export interface ISellerListQuery {
+  sellerStatus?: SellerStatus;
+  search?: string;
+  page?: number;
+  limit?: number;
+}
+
+export interface IUpdateSellerStatusPayload {
+  sellerStatus?: SellerStatus;
+  isBanned?: boolean;
+}

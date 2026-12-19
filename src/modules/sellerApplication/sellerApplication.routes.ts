@@ -5,6 +5,7 @@ import * as sellerAppController from './sellerApplication.controller.js';
 import {
   reviewSellerApplicationSchema,
   submitSellerApplicationSchema,
+  updateSellerStatusSchema,
 } from './sellerApplication.validation.js';
 
 const router = Router();
@@ -26,3 +27,17 @@ router.patch(
 );
 
 export const sellerApplicationRoutes = router;
+
+const sellerRouter = Router();
+
+sellerRouter.get('/', verifyAuth, requireRole('admin'), sellerAppController.getAllSellers);
+sellerRouter.get('/:id', verifyAuth, requireRole('admin'), sellerAppController.getSellerDetails);
+sellerRouter.patch(
+  '/:id/status',
+  verifyAuth,
+  requireRole('admin'),
+  validateRequest(updateSellerStatusSchema),
+  sellerAppController.updateSellerStatus,
+);
+
+export const sellerRoutes = sellerRouter;

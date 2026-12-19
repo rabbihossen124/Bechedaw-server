@@ -17,3 +17,14 @@ export const reviewSellerApplicationSchema = z.object({
     status: z.enum(['approved', 'rejected']),
   }),
 });
+
+export const updateSellerStatusSchema = z.object({
+  body: z
+    .object({
+      sellerStatus: z.enum(['pending', 'approved', 'rejected']).optional(),
+      isBanned: z.boolean().optional(),
+    })
+    .refine((data) => data.sellerStatus !== undefined || data.isBanned !== undefined, {
+      message: 'At least one of sellerStatus or isBanned must be provided',
+    }),
+});
