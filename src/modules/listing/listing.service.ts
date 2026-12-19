@@ -7,6 +7,7 @@ import {
   IAdminListingQuery,
   ICreateListingPayload,
   IListingDocument,
+  IPublicListingQuery,
   ISellerListingQuery,
   IUpdateListingPayload,
   ListingStatus,
@@ -399,4 +400,304 @@ export async function toggleListingFeatured(listingId: string, isFeatured: boole
     { $set: { isFeatured, updatedAt: new Date() } },
     { returnDocument: 'after' },
   );
+}
+
+export async function getPublicListings(query: IPublicListingQuery) {
+  const db = getDb();
+  const page = Math.max(1, Number(query.page) || 1);
+  const limit = Math.min(48, Math.max(1, Number(query.limit) || 12));
+  const skip = (page - 1) * limit;
+
+  const match: Record<string, unknown> = {
+    status: { $in: ['approved', 'active'] },
+    isDeleted: { $ne: true },
+  };
+
+  if (query.categoryId && ObjectId.isValid(query.categoryId)) {
+    match.categoryId = new ObjectId(query.categoryId);
+  }
+
+  if (query.condition) {
+    match.condition = query.condition;
+  }
+
+  if (query.location?.trim()) {
+    match.location = { $regex: escapeRegex(query.location.trim()), $options: 'i' };
+  }
+
+  if (query.minPrice !== undefined || query.maxPrice !== undefined) {
+    const priceFilter: Record<string, number> = {};
+    if (query.minPrice !== undefined && !Number.isNaN(query.minPrice)) {
+      priceFilter.$gte = query.minPrice;
+    }
+    if (query.maxPrice !== undefined && !Number.isNaN(query.maxPrice)) {
+      priceFilter.$lte = query.maxPrice;
+    }
+    if (Object.keys(priceFilter).length > 0) {
+      match.price = priceFilter;
+    }
+  }
+
+  if (query.search?.trim()) {
+    const regex = new RegExp(escapeRegex(query.search.trim()), 'i');
+    match.$or = [{ title: regex }, { description: regex }];
+  }
+
+  let sortStage: Sort = { createdAt: -1 };
+  switch (query.sort) {
+    case 'price_asc':
+      sortStage = { price: 1 };
+      break;
+    case 'price_desc':
+      sortStage = { price: -1 };
+      break;
+    case 'views':
+    case 'popular':
+      sortStage = { views: -1, createdAt: -1 };
+      break;
+    default:
+      sortStage = { createdAt: -1 };
+  }
+
+  const col = db.collection<IListingDocument>(collections.listings);
+  const [listings, total] = await Promise.all([
+    col
+      .aggregate([
+        { $match: match },
+        { $sort: sortStage },
+        { $skip: skip },
+        { $limit: limit },
+        {
+          $lookup: {
+            from: collections.categories,
+            localField: 'categoryId',
+            foreignField: '_id',
+            as: 'category',
+          },
+        },
+        { $unwind: { path: '$category', preserveNullAndEmptyArrays: true } },
+        {
+          $lookup: {
+            from: collections.users,
+            localField: 'sellerId',
+            foreignField: '_id',
+            as: 'seller',
+          },
+        },
+        { $unwind: { path: '$seller', preserveNullAndEmptyArrays: true } },
+        {
+          $project: {
+            _id: 1,
+            title: 1,
+            description: 1,
+            images: 1,
+            price: 1,
+            categoryId: 1,
+            condition: 1,
+            location: 1,
+            sellerId: 1,
+            status: 1,
+            isFeatured: 1,
+            views: 1,
+            createdAt: 1,
+            category: {
+              _id: '$category._id',
+              name: '$category.name',
+            },
+            seller: {
+              _id: '$seller._id',
+              name: '$seller.name',
+              businessName: '$seller.businessName',
+              profileImage: '$seller.profileImage',
+            },
+          },
+        },
+      ])
+      .toArray(),
+    col.countDocuments(match),
+  ]);
+
+  return {
+    listings,
+    meta: {
+      page,
+      limit,
+      total,
+      totalPages: Math.ceil(total / limit) || 1,
+    },
+  };
+}
+
+export async function getFeaturedListings(limitParam = 8) {
+  const db = getDb();
+  const limit = Math.min(24, Math.max(1, Number(limitParam) || 8));
+
+  return db
+    .collection<IListingDocument>(collections.listings)
+    .aggregate([
+      {
+        $match: {
+          status: { $in: ['approved', 'active'] },
+          isDeleted: { $ne: true },
+          isFeatured: true,
+        },
+      },
+      { $sort: { createdAt: -1 } },
+      { $limit: limit },
+      {
+        $lookup: {
+          from: collections.categories,
+          localField: 'categoryId',
+          foreignField: '_id',
+          as: 'category',
+        },
+      },
+      { $unwind: { path: '$category', preserveNullAndEmptyArrays: true } },
+      {
+        $lookup: {
+          from: collections.users,
+          localField: 'sellerId',
+          foreignField: '_id',
+          as: 'seller',
+        },
+      },
+      { $unwind: { path: '$seller', preserveNullAndEmptyArrays: true } },
+      {
+        $project: {
+          _id: 1,
+          title: 1,
+          description: 1,
+          images: 1,
+          price: 1,
+          categoryId: 1,
+          condition: 1,
+          location: 1,
+          sellerId: 1,
+          status: 1,
+          isFeatured: 1,
+          views: 1,
+          createdAt: 1,
+          category: {
+            _id: '$category._id',
+            name: '$category.name',
+          },
+          seller: {
+            _id: '$seller._id',
+            name: '$seller.name',
+            businessName: '$seller.businessName',
+            profileImage: '$seller.profileImage',
+          },
+        },
+      },
+    ])
+    .toArray();
+}
+
+export async function getPublicListingById(listingId: string) {
+  const db = getDb();
+  const listingObjectId = toObjectId(listingId, 'listing ID');
+  const col = db.collection<IListingDocument>(collections.listings);
+
+  const incremented = await col.findOneAndUpdate(
+    {
+      _id: listingObjectId,
+      status: { $in: ['approved', 'active', 'sold'] },
+      isDeleted: { $ne: true },
+    },
+    { $inc: { views: 1 } },
+    { returnDocument: 'after' },
+  );
+
+  if (!incremented) {
+    throw new ApiError(404, 'Listing not found');
+  }
+
+  const [category, seller, reviews, sellerRatingAgg] = await Promise.all([
+    db.collection(collections.categories).findOne(
+      { _id: incremented.categoryId },
+      { projection: { _id: 1, name: 1, description: 1 } },
+    ),
+    db.collection(collections.users).findOne(
+      { _id: incremented.sellerId },
+      {
+        projection: {
+          _id: 1,
+          name: 1,
+          businessName: 1,
+          businessDescription: 1,
+          profileImage: 1,
+          address: 1,
+          createdAt: 1,
+        },
+      },
+    ),
+    db
+      .collection(collections.reviews)
+      .aggregate([
+        {
+          $match: {
+            $or: [{ listingId: listingObjectId }, { listingId }],
+          },
+        },
+        { $sort: { createdAt: -1 } },
+        {
+          $lookup: {
+            from: collections.users,
+            localField: 'reviewerId',
+            foreignField: '_id',
+            as: 'reviewer',
+          },
+        },
+        { $unwind: { path: '$reviewer', preserveNullAndEmptyArrays: true } },
+        {
+          $project: {
+            _id: 1,
+            rating: 1,
+            comment: 1,
+            createdAt: 1,
+            reviewer: {
+              _id: '$reviewer._id',
+              name: '$reviewer.name',
+              profileImage: '$reviewer.profileImage',
+            },
+          },
+        },
+      ])
+      .toArray(),
+    db
+      .collection(collections.reviews)
+      .aggregate([
+        {
+          $match: {
+            $or: [
+              { sellerId: incremented.sellerId },
+              { sellerId: incremented.sellerId.toString() },
+            ],
+          },
+        },
+        {
+          $group: {
+            _id: null,
+            averageRating: { $avg: '$rating' },
+            reviewCount: { $sum: 1 },
+          },
+        },
+      ])
+      .toArray(),
+  ]);
+
+  const ratingStats = sellerRatingAgg[0] || { averageRating: 0, reviewCount: 0 };
+
+  return {
+    ...incremented,
+    category,
+    seller: seller
+      ? {
+          ...seller,
+          averageRating: Number((ratingStats.averageRating || 0).toFixed(1)),
+          reviewCount: ratingStats.reviewCount || 0,
+        }
+      : null,
+    reviews,
+  };
 }

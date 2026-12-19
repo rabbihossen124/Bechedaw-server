@@ -15,6 +15,8 @@ import {
 
 const router = Router();
 
+router.get('/', listingController.getPublicListings);
+router.get('/featured', listingController.getFeaturedListings);
 router.get('/my-listings', verifyAuth, requireApprovedSeller, listingController.getMyListings);
 router.post(
   '/',
@@ -24,6 +26,7 @@ router.post(
   listingController.createListing,
 );
 router.get('/admin', verifyAuth, requireRole('admin'), listingController.getAllListingsForAdmin);
+router.get('/:id', listingController.getPublicListingById);
 
 router.patch(
   '/:id/status',

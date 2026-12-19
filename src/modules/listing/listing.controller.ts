@@ -112,3 +112,53 @@ export const toggleListingFeatured = asyncHandler(async (req: Request, res: Resp
     data,
   });
 });
+
+export const getPublicListings = asyncHandler(async (req: Request, res: Response) => {
+  const minPriceRaw = req.query.minPrice;
+  const maxPriceRaw = req.query.maxPrice;
+  const categoryParam = req.query.categoryId || req.query.category;
+
+  const result = await listingService.getPublicListings({
+    search: req.query.search ? String(req.query.search) : undefined,
+    categoryId: categoryParam ? String(categoryParam) : undefined,
+    minPrice: minPriceRaw !== undefined && minPriceRaw !== '' ? Number(minPriceRaw) : undefined,
+    maxPrice: maxPriceRaw !== undefined && maxPriceRaw !== '' ? Number(maxPriceRaw) : undefined,
+    condition: req.query.condition ? (String(req.query.condition) as ListingCondition) : undefined,
+    location: req.query.location ? String(req.query.location) : undefined,
+    sort: req.query.sort
+      ? (String(req.query.sort) as 'newest' | 'price_asc' | 'price_desc' | 'views' | 'popular')
+      : undefined,
+    page: req.query.page ? Number(req.query.page) : 1,
+    limit: req.query.limit ? Number(req.query.limit) : 12,
+  });
+
+  sendResponse(res, {
+    statusCode: 200,
+    success: true,
+    message: 'Listings retrieved successfully',
+    meta: result.meta,
+    data: result.listings,
+  });
+});
+
+export const getFeaturedListings = asyncHandler(async (req: Request, res: Response) => {
+  const data = await listingService.getFeaturedListings(
+    req.query.limit ? Number(req.query.limit) : 8,
+  );
+  sendResponse(res, {
+    statusCode: 200,
+    success: true,
+    message: 'Featured listings retrieved successfully',
+    data,
+  });
+});
+
+export const getPublicListingById = asyncHandler(async (req: Request, res: Response) => {
+  const data = await listingService.getPublicListingById(String(req.params.id));
+  sendResponse(res, {
+    statusCode: 200,
+    success: true,
+    message: 'Listing details retrieved successfully',
+    data,
+  });
+});

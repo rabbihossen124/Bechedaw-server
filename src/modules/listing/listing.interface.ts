@@ -57,3 +57,15 @@ export interface IAdminListingQuery {
   page?: number;
   limit?: number;
 }
+
+export interface IPublicListingQuery {
+  search?: string;
+  categoryId?: string;
+  minPrice?: number;
+  maxPrice?: number;
+  condition?: ListingCondition;
+  location?: string;
+  sort?: 'newest' | 'price_asc' | 'price_desc' | 'views' | 'popular';
+  page?: number;
+  limit?: number;
+}
