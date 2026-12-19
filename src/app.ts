@@ -4,6 +4,7 @@ import { connectDatabase } from './config/db.js';
 import { env } from './config/env.js';
 import { globalErrorHandler } from './middlewares/error.middleware.js';
 import { notFoundHandler } from './middlewares/notFound.middleware.js';
+import { categoryRoutes } from './modules/category/category.routes.js';
 import { healthRoutes } from './modules/health/health.routes.js';
 import {
   sellerApplicationRoutes,
@@ -49,6 +50,7 @@ app.use('/api/v1/health', healthRoutes);
 app.use('/api/v1/users', userRoutes);
 app.use('/api/v1/seller-applications', sellerApplicationRoutes);
 app.use('/api/v1/sellers', sellerRoutes);
+app.use('/api/v1/categories', categoryRoutes);
 
 app.use(notFoundHandler);
 app.use(globalErrorHandler);
