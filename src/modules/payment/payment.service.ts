@@ -1,0 +1,524 @@
+import { ObjectId } from 'mongodb';
+import Stripe from 'stripe';
+import { collections, getDb } from '../../config/db.js';
+import { env } from '../../config/env.js';
+import { UserRole } from '../../types/index.js';
+import { ApiError } from '../../utils/ApiError.js';
+import { IListingDocument } from '../listing/listing.interface.js';
+import { IOrderDocument } from '../order/order.interface.js';
+import { toObjectId } from '../user/user.service.js';
+import { IPaymentDocument, IPaymentQuery } from './payment.interface.js';
+
+let stripeClient: Stripe | null = null;
+
+function getStripe(): Stripe {
+  if (!env.stripeSecretKey) {
+    throw new ApiError(500, 'Stripe secret key is not configured on the server');
+  }
+  if (!stripeClient) {
+    stripeClient = new Stripe(env.stripeSecretKey);
+  }
+  return stripeClient;
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildPaymentLookupStages() {
+  return [
+    {
+      $lookup: {
+        from: collections.orders,
+        localField: 'orderId',
+        foreignField: '_id',
+        as: 'order',
+      },
+    },
+    { $unwind: { path: '$order', preserveNullAndEmptyArrays: true } },
+    {
+      $lookup: {
+        from: collections.listings,
+        localField: 'order.listingId',
+        foreignField: '_id',
+        as: 'listing',
+      },
+    },
+    { $unwind: { path: '$listing', preserveNullAndEmptyArrays: true } },
+    {
+      $lookup: {
+        from: collections.users,
+        localField: 'buyerId',
+        foreignField: '_id',
+        as: 'buyer',
+      },
+    },
+    { $unwind: { path: '$buyer', preserveNullAndEmptyArrays: true } },
+    {
+      $lookup: {
+        from: collections.users,
+        localField: 'sellerId',
+        foreignField: '_id',
+        as: 'seller',
+      },
+    },
+    { $unwind: { path: '$seller', preserveNullAndEmptyArrays: true } },
+    {
+      $project: {
+        _id: 1,
+        orderId: 1,
+        transactionId: 1,
+        amount: 1,
+        currency: 1,
+        method: 1,
+        status: 1,
+        createdAt: 1,
+        updatedAt: 1,
+        orderStatus: '$order.status',
+        listing: {
+          _id: '$listing._id',
+          title: '$listing.title',
+          images: '$listing.images',
+        },
+        buyer: {
+          _id: '$buyer._id',
+          name: '$buyer.name',
+          email: '$buyer.email',
+        },
+        seller: {
+          _id: '$seller._id',
+          name: '$seller.name',
+          email: '$seller.email',
+          businessName: '$seller.businessName',
+        },
+      },
+    },
+  ];
+}
+
+async function finalizePaidOrder(
+  orderObjectId: ObjectId,
+  session: Stripe.Checkout.Session,
+): Promise<IPaymentDocument> {
+  const db = getDb();
+  const ordersCol = db.collection<IOrderDocument>(collections.orders);
+  const paymentsCol = db.collection<IPaymentDocument>(collections.payments);
+  const listingsCol = db.collection<IListingDocument>(collections.listings);
+
+  const order = await ordersCol.findOne({ _id: orderObjectId });
+  if (!order) {
+    throw new ApiError(404, 'Related order not found');
+  }
+
+  const existingPaidPayment = await paymentsCol.findOne({
+    orderId: orderObjectId,
+    status: 'paid',
+  });
+
+  if (existingPaidPayment) {
+    return existingPaidPayment;
+  }
+
+  const paymentIntentId =
+    typeof session.payment_intent === 'string'
+      ? session.payment_intent
+      : session.payment_intent?.id;
+  const transactionId = paymentIntentId || session.id;
+  const now = new Date();
+
+  const gatewayResponse = {
+    sessionId: session.id,
+    paymentIntentId: paymentIntentId || null,
+    paymentStatus: session.payment_status,
+    customerEmail: session.customer_details?.email || null,
+    amountTotal: session.amount_total,
+    currency: session.currency,
+  };
+
+  const existingPending = await paymentsCol.findOne({
+    $or: [{ stripeSessionId: session.id }, { orderId: orderObjectId, status: 'pending' }],
+  });
+
+  let savedPayment: IPaymentDocument;
+
+  if (existingPending) {
+    const updated = await paymentsCol.findOneAndUpdate(
+      { _id: existingPending._id },
+      {
+        $set: {
+          transactionId,
+          stripeSessionId: session.id,
+          stripePaymentIntentId: paymentIntentId,
+          amount: order.amount,
+          status: 'paid',
+          gatewayResponse,
+          updatedAt: now,
+        },
+      },
+      { returnDocument: 'after' },
+    );
+    savedPayment = updated!;
+  } else {
+    const newPayment: Omit<IPaymentDocument, '_id'> = {
+      orderId: orderObjectId,
+      buyerId: order.buyerId,
+      sellerId: order.sellerId,
+      transactionId,
+      stripeSessionId: session.id,
+      stripePaymentIntentId: paymentIntentId,
+      amount: order.amount,
+      currency: (session.currency || 'bdt').toUpperCase(),
+      method: 'stripe',
+      status: 'paid',
+      gatewayResponse,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const insertResult = await paymentsCol.insertOne(newPayment as IPaymentDocument);
+    savedPayment = { _id: insertResult.insertedId, ...newPayment };
+  }
+
+  await ordersCol.updateOne(
+    { _id: orderObjectId },
+    {
+      $set: {
+        paymentStatus: 'paid',
+        status: order.status === 'pending' ? 'confirmed' : order.status,
+        updatedAt: now,
+      },
+    },
+  );
+
+  await listingsCol.updateOne(
+    { _id: order.listingId },
+    {
+      $set: {
+        status: 'sold',
+        isFeatured: false,
+        updatedAt: now,
+      },
+    },
+  );
+
+  return savedPayment;
+}
+
+export async function createCheckoutSession(orderId: string, buyerId: string, buyerEmail: string) {
+  const db = getDb();
+  const stripe = getStripe();
+  const orderObjectId = toObjectId(orderId, 'order ID');
+
+  const order = await db.collection<IOrderDocument>(collections.orders).findOne({
+    _id: orderObjectId,
+  });
+
+  if (!order) {
+    throw new ApiError(404, 'Order not found');
+  }
+
+  if (order.buyerId.toString() !== buyerId) {
+    throw new ApiError(403, 'You can only pay for your own orders');
+  }
+
+  if (order.status === 'cancelled' || order.status === 'refunded') {
+    throw new ApiError(400, `Cannot initiate payment for a ${order.status} order`);
+  }
+
+  if (order.paymentStatus === 'paid') {
+    throw new ApiError(409, 'This order has already been paid');
+  }
+
+  const existingPaidPayment = await db.collection<IPaymentDocument>(collections.payments).findOne({
+    orderId: orderObjectId,
+    status: 'paid',
+  });
+
+  if (existingPaidPayment) {
+    throw new ApiError(409, 'A successful payment already exists for this order');
+  }
+
+  const listing = await db.collection<IListingDocument>(collections.listings).findOne({
+    _id: order.listingId,
+  });
+
+  if (!listing) {
+    throw new ApiError(404, 'Listing associated with this order was not found');
+  }
+
+  const clientBaseUrl = env.clientUrls[0] || 'http://localhost:3000';
+  const unitAmount = Math.round(order.amount * 100);
+
+  if (unitAmount <= 0) {
+    throw new ApiError(400, 'Invalid order amount for payment');
+  }
+
+  const session = await stripe.checkout.sessions.create({
+    mode: 'payment',
+    payment_method_types: ['card'],
+    customer_email: buyerEmail || undefined,
+    line_items: [
+      {
+        price_data: {
+          currency: 'bdt',
+          unit_amount: unitAmount,
+          product_data: {
+            name: listing.title,
+            description: `Order #${order._id.toString()}`,
+            images: listing.images?.length ? [listing.images[0]] : undefined,
+          },
+        },
+        quantity: 1,
+      },
+    ],
+    metadata: {
+      orderId: order._id.toString(),
+      buyerId,
+      listingId: order.listingId.toString(),
+    },
+    success_url: `${clientBaseUrl}/payment/success?session_id={CHECKOUT_SESSION_ID}&order_id=${order._id.toString()}`,
+    cancel_url: `${clientBaseUrl}/payment/cancel?order_id=${order._id.toString()}`,
+  });
+
+  const now = new Date();
+  const paymentsCol = db.collection<IPaymentDocument>(collections.payments);
+  const paymentDoc: Omit<IPaymentDocument, '_id'> = {
+    orderId: orderObjectId,
+    buyerId: order.buyerId,
+    sellerId: order.sellerId,
+    transactionId: session.id,
+    stripeSessionId: session.id,
+    amount: order.amount,
+    currency: 'BDT',
+    method: 'stripe',
+    status: 'pending',
+    gatewayResponse: { sessionId: session.id },
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const result = await paymentsCol.insertOne(paymentDoc as IPaymentDocument);
+
+  return {
+    paymentId: result.insertedId,
+    sessionId: session.id,
+    url: session.url,
+  };
+}
+
+export async function verifyCheckoutSession(
+  sessionId: string,
+  requesterId: string,
+  requesterRole: UserRole,
+) {
+  const stripe = getStripe();
+  const session = await stripe.checkout.sessions.retrieve(sessionId);
+
+  const orderId = session.metadata?.orderId;
+  if (!orderId || !ObjectId.isValid(orderId)) {
+    throw new ApiError(400, 'Invalid order metadata in payment session');
+  }
+
+  const orderObjectId = new ObjectId(orderId);
+  const db = getDb();
+  const order = await db.collection<IOrderDocument>(collections.orders).findOne({
+    _id: orderObjectId,
+  });
+
+  if (!order) {
+    throw new ApiError(404, 'Order not found');
+  }
+
+  if (requesterRole !== 'admin' && order.buyerId.toString() !== requesterId) {
+    throw new ApiError(403, 'You do not have permission to verify this payment');
+  }
+
+  if (session.payment_status !== 'paid') {
+    await db.collection<IPaymentDocument>(collections.payments).updateOne(
+      { stripeSessionId: session.id, status: 'pending' },
+      { $set: { status: 'failed', updatedAt: new Date() } },
+    );
+    await db.collection<IOrderDocument>(collections.orders).updateOne(
+      { _id: orderObjectId, paymentStatus: { $ne: 'paid' } },
+      { $set: { paymentStatus: 'failed', updatedAt: new Date() } },
+    );
+    throw new ApiError(400, `Payment not completed (status: ${session.payment_status})`);
+  }
+
+  const payment = await finalizePaidOrder(orderObjectId, session);
+  const updatedOrder = await db
+    .collection<IOrderDocument>(collections.orders)
+    .findOne({ _id: orderObjectId });
+
+  return {
+    payment,
+    order: updatedOrder,
+  };
+}
+
+export async function handleStripeWebhook(rawBody: Buffer, signature: string | undefined) {
+  const stripe = getStripe();
+
+  if (!env.stripeWebhookSecret) {
+    throw new ApiError(500, 'Stripe webhook secret is not configured');
+  }
+  if (!signature) {
+    throw new ApiError(400, 'Missing Stripe signature header');
+  }
+
+  let event: Stripe.Event;
+  try {
+    event = stripe.webhooks.constructEvent(rawBody, signature, env.stripeWebhookSecret);
+  } catch {
+    throw new ApiError(400, 'Invalid Stripe webhook signature');
+  }
+
+  if (event.type === 'checkout.session.completed') {
+    const session = event.data.object as Stripe.Checkout.Session;
+    const orderId = session.metadata?.orderId;
+    if (orderId && ObjectId.isValid(orderId) && session.payment_status === 'paid') {
+      await finalizePaidOrder(new ObjectId(orderId), session);
+    }
+  } else if (event.type === 'checkout.session.expired') {
+    const session = event.data.object as Stripe.Checkout.Session;
+    const db = getDb();
+    await db.collection<IPaymentDocument>(collections.payments).updateOne(
+      { stripeSessionId: session.id, status: 'pending' },
+      { $set: { status: 'failed', updatedAt: new Date() } },
+    );
+  }
+
+  return { received: true };
+}
+
+export async function getUserPayments(userId: string, field: 'buyerId' | 'sellerId', query: IPaymentQuery) {
+  const db = getDb();
+  const userObjectId = toObjectId(userId, 'user ID');
+  const page = Math.max(1, Number(query.page) || 1);
+  const limit = Math.min(50, Math.max(1, Number(query.limit) || 10));
+  const skip = (page - 1) * limit;
+
+  const match: Record<string, unknown> = { [field]: userObjectId };
+  if (query.status) {
+    match.status = query.status;
+  }
+
+  const col = db.collection<IPaymentDocument>(collections.payments);
+  const [payments, total] = await Promise.all([
+    col
+      .aggregate([
+        { $match: match },
+        { $sort: { createdAt: -1 } },
+        { $skip: skip },
+        { $limit: limit },
+        ...buildPaymentLookupStages(),
+      ])
+      .toArray(),
+    col.countDocuments(match),
+  ]);
+
+  return {
+    payments,
+    meta: {
+      page,
+      limit,
+      total,
+      totalPages: Math.ceil(total / limit) || 1,
+    },
+  };
+}
+
+export async function getAllPaymentsForAdmin(query: IPaymentQuery) {
+  const db = getDb();
+  const page = Math.max(1, Number(query.page) || 1);
+  const limit = Math.min(50, Math.max(1, Number(query.limit) || 10));
+  const skip = (page - 1) * limit;
+
+  const match: Record<string, unknown> = {};
+  if (query.status) {
+    match.status = query.status;
+  }
+
+  const col = db.collection<IPaymentDocument>(collections.payments);
+  const pipeline: Record<string, unknown>[] = [
+    { $match: match },
+    ...buildPaymentLookupStages(),
+  ];
+
+  const searchTerm = query.search?.trim();
+  if (searchTerm) {
+    const regex = new RegExp(escapeRegex(searchTerm), 'i');
+    const searchOr: Record<string, unknown>[] = [
+      { transactionId: regex },
+      { 'buyer.name': regex },
+      { 'buyer.email': regex },
+      { 'seller.name': regex },
+      { 'seller.email': regex },
+    ];
+    if (ObjectId.isValid(searchTerm)) {
+      searchOr.push({ orderId: new ObjectId(searchTerm) });
+    }
+    pipeline.push({ $match: { $or: searchOr } });
+  }
+
+  const [facetResult] = await col
+    .aggregate([
+      ...pipeline,
+      { $sort: { createdAt: -1 } },
+      {
+        $facet: {
+          payments: [{ $skip: skip }, { $limit: limit }],
+          totalCount: [{ $count: 'count' }],
+        },
+      },
+    ])
+    .toArray();
+
+  const payments = facetResult?.payments || [];
+  const total = facetResult?.totalCount?.[0]?.count || 0;
+
+  return {
+    payments,
+    meta: {
+      page,
+      limit,
+      total,
+      totalPages: Math.ceil(total / limit) || 1,
+    },
+  };
+}
+
+export async function refundPayment(paymentId: string) {
+  const db = getDb();
+  const paymentObjectId = toObjectId(paymentId, 'payment ID');
+  const paymentsCol = db.collection<IPaymentDocument>(collections.payments);
+
+  const payment = await paymentsCol.findOne({ _id: paymentObjectId });
+  if (!payment) {
+    throw new ApiError(404, 'Payment record not found');
+  }
+
+  if (payment.status !== 'paid') {
+    throw new ApiError(400, `Only paid transactions can be refunded (current: ${payment.status})`);
+  }
+
+  if (payment.stripePaymentIntentId && env.stripeSecretKey) {
+    const stripe = getStripe();
+    await stripe.refunds.create({
+      payment_intent: payment.stripePaymentIntentId,
+    });
+  }
+
+  const now = new Date();
+  const updatedPayment = await paymentsCol.findOneAndUpdate(
+    { _id: paymentObjectId },
+    { $set: { status: 'refunded', updatedAt: now } },
+    { returnDocument: 'after' },
+  );
+
+  await db.collection<IOrderDocument>(collections.orders).updateOne(
+    { _id: payment.orderId },
+    { $set: { status: 'refunded', paymentStatus: 'refunded', updatedAt: now } },
+  );
+
+  return updatedPayment;
+}
