@@ -10,6 +10,7 @@ import { listingRoutes } from './modules/listing/listing.routes.js';
 import { orderRoutes } from './modules/order/order.routes.js';
 import { webhookHandler } from './modules/payment/payment.controller.js';
 import { paymentRoutes } from './modules/payment/payment.routes.js';
+import { reviewRoutes } from './modules/review/review.routes.js';
 import {
   sellerApplicationRoutes,
   sellerRoutes,
@@ -72,6 +73,7 @@ app.use('/api/v1/categories', categoryRoutes);
 app.use('/api/v1/listings', listingRoutes);
 app.use('/api/v1/orders', orderRoutes);
 app.use('/api/v1/payments', paymentRoutes);
+app.use('/api/v1/reviews', reviewRoutes);
 
 app.use(notFoundHandler);
 app.use(globalErrorHandler);
