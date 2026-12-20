@@ -1,8 +1,8 @@
 import { Db, MongoClient } from 'mongodb';
 import { env } from './env.js';
 
-let client: MongoClient | null = null;
 let cachedDb: Db | null = null;
+let connectionPromise: Promise<Db> | null = null;
 
 export async function connectDatabase(): Promise<Db> {
   if (cachedDb) {
@@ -13,13 +13,22 @@ export async function connectDatabase(): Promise<Db> {
     throw new Error('MONGODB_URI environment variable is not configured');
   }
 
-  if (!client) {
-    client = new MongoClient(env.mongodbUri);
+  if (!connectionPromise) {
+    const mongoClient = new MongoClient(env.mongodbUri);
+    connectionPromise = mongoClient
+      .connect()
+      .then(() => {
+        cachedDb = mongoClient.db(env.mongodbDbName);
+        return cachedDb;
+      })
+      .catch((error) => {
+        connectionPromise = null;
+        void mongoClient.close().catch(() => {});
+        throw error;
+      });
   }
 
-  await client.connect();
-  cachedDb = client.db(env.mongodbDbName);
-  return cachedDb;
+  return connectionPromise;
 }
 
 export function getDb(): Db {

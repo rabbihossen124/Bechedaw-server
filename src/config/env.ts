@@ -2,13 +2,19 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
+const stripTrailingSlash = (url: string): string => url.replace(/\/+$/, '');
+
 const parseOrigins = (raw?: string): string[] => {
   if (!raw) return ['http://localhost:3000'];
   return raw
     .split(',')
-    .map((origin) => origin.trim())
+    .map((origin) => stripTrailingSlash(origin.trim()))
     .filter(Boolean);
 };
+
+const betterAuthUrl = stripTrailingSlash(
+  (process.env.BETTER_AUTH_URL || 'http://localhost:3000').trim(),
+);
 
 export const env = {
   port: Number(process.env.PORT) || 5000,
@@ -16,10 +22,9 @@ export const env = {
   mongodbUri: process.env.MONGODB_URI || '',
   mongodbDbName: process.env.MONGODB_DB_NAME || 'bechedaw',
   clientUrls: parseOrigins(process.env.CLIENT_URL),
-  betterAuthUrl: process.env.BETTER_AUTH_URL || 'http://localhost:3000',
+  betterAuthUrl,
   betterAuthJwksUrl:
-    process.env.BETTER_AUTH_JWKS_URL ||
-    `${process.env.BETTER_AUTH_URL || 'http://localhost:3000'}/api/auth/jwks`,
+    process.env.BETTER_AUTH_JWKS_URL?.trim() || `${betterAuthUrl}/api/auth/jwks`,
   stripeSecretKey: process.env.STRIPE_SECRET_KEY || '',
   stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET || '',
   geminiApiKey: process.env.GEMINI_API_KEY || '',
