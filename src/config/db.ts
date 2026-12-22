@@ -14,7 +14,22 @@ export async function connectDatabase(): Promise<Db> {
   }
 
   if (!connectionPromise) {
-    const mongoClient = new MongoClient(env.mongodbUri);
+    const mongoClient = new MongoClient(env.mongodbUri, {
+      maxPoolSize: 5,
+      minPoolSize: 0,
+      serverSelectionTimeoutMS: 10000,
+      connectTimeoutMS: 10000,
+      socketTimeoutMS: 20000,
+      maxIdleTimeMS: 30000,
+    });
+
+    const resetCache = () => {
+      cachedDb = null;
+      connectionPromise = null;
+    };
+    mongoClient.on('close', resetCache);
+    mongoClient.on('topologyClosed', resetCache);
+
     connectionPromise = mongoClient
       .connect()
       .then(() => {
@@ -22,6 +37,7 @@ export async function connectDatabase(): Promise<Db> {
         return cachedDb;
       })
       .catch((error) => {
+        cachedDb = null;
         connectionPromise = null;
         void mongoClient.close().catch(() => {});
         throw error;
