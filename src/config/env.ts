@@ -5,11 +5,14 @@ dotenv.config();
 const stripTrailingSlash = (url: string): string => url.replace(/\/+$/, '');
 
 const parseOrigins = (raw?: string): string[] => {
-  if (!raw) return ['http://localhost:3000'];
-  return raw
-    .split(',')
-    .map((origin) => stripTrailingSlash(origin.trim()))
-    .filter(Boolean);
+  const defaults = ['http://localhost:3000', 'https://bechedawcom.vercel.app'];
+  const parsed = raw
+    ? raw
+        .split(',')
+        .map((origin) => stripTrailingSlash(origin.trim()))
+        .filter(Boolean)
+    : [];
+  return Array.from(new Set([...defaults, ...parsed]));
 };
 
 const betterAuthUrl = stripTrailingSlash(
