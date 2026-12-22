@@ -8,7 +8,7 @@ export const submitSellerApplicationSchema = z.object({
       .trim()
       .min(10, 'Business description must be at least 10 characters')
       .max(600),
-    nidOrDocument: z.string().trim().min(3, 'NID or verification document is required').max(500),
+    nidOrDocument: z.string().trim().max(500).optional().default(''),
   }),
 });
 

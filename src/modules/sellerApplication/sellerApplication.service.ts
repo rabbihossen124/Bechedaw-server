@@ -47,7 +47,7 @@ export async function submitSellerApplication(
     userId: userObjectId,
     businessName: payload.businessName,
     businessDescription: payload.businessDescription,
-    nidOrDocument: payload.nidOrDocument,
+    nidOrDocument: payload.nidOrDocument || '',
     status: 'pending',
     createdAt: new Date(),
   };

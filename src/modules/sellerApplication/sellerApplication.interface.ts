@@ -6,7 +6,7 @@ export interface ISellerApplicationDocument {
   userId: ObjectId;
   businessName: string;
   businessDescription: string;
-  nidOrDocument: string;
+  nidOrDocument?: string;
   status: SellerStatus;
   reviewedBy?: ObjectId;
   reviewedAt?: Date;
@@ -16,7 +16,7 @@ export interface ISellerApplicationDocument {
 export interface ISubmitSellerAppPayload {
   businessName: string;
   businessDescription: string;
-  nidOrDocument: string;
+  nidOrDocument?: string;
 }
 
 export interface IReviewSellerAppPayload {
