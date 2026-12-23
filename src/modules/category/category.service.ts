@@ -1,3 +1,4 @@
+import { ObjectId } from 'mongodb';
 import { collections, getDb } from '../../config/db.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { toObjectId } from '../user/user.service.js';
@@ -11,12 +12,36 @@ function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function normalizeParentId(raw?: string | null): ObjectId | null {
+  if (!raw || !raw.trim()) return null;
+  return toObjectId(raw.trim(), 'parent category ID');
+}
+
 export async function getActiveCategories() {
   const db = getDb();
   return db
     .collection<ICategoryDocument>(collections.categories)
-    .find({ isActive: true })
-    .sort({ name: 1 })
+    .aggregate([
+      { $match: { isActive: true } },
+      { $sort: { name: 1 } },
+      {
+        $lookup: {
+          from: collections.categories,
+          localField: 'parentId',
+          foreignField: '_id',
+          as: 'parentDoc',
+        },
+      },
+      {
+        $addFields: {
+          parentId: { $ifNull: ['$parentId', null] },
+          parentName: {
+            $ifNull: [{ $arrayElemAt: ['$parentDoc.name', 0] }, null],
+          },
+        },
+      },
+      { $project: { parentDoc: 0 } },
+    ])
     .toArray();
 }
 
@@ -26,6 +51,14 @@ export async function getAllCategoriesForAdmin() {
     .collection<ICategoryDocument>(collections.categories)
     .aggregate([
       { $sort: { createdAt: -1 } },
+      {
+        $lookup: {
+          from: collections.categories,
+          localField: 'parentId',
+          foreignField: '_id',
+          as: 'parentDoc',
+        },
+      },
       {
         $lookup: {
           from: collections.listings,
@@ -48,21 +81,46 @@ export async function getAllCategoriesForAdmin() {
       },
       {
         $addFields: {
+          parentId: { $ifNull: ['$parentId', null] },
+          parentName: {
+            $ifNull: [{ $arrayElemAt: ['$parentDoc.name', 0] }, null],
+          },
           listingCount: {
             $ifNull: [{ $arrayElemAt: ['$listingStats.count', 0] }, 0],
           },
         },
       },
-      { $project: { listingStats: 0 } },
+      { $project: { listingStats: 0, parentDoc: 0 } },
     ])
     .toArray();
 }
 
 export async function getCategoryById(id: string) {
   const db = getDb();
-  const category = await db
+  const objectId = toObjectId(id, 'category ID');
+  const [category] = await db
     .collection<ICategoryDocument>(collections.categories)
-    .findOne({ _id: toObjectId(id, 'category ID') });
+    .aggregate([
+      { $match: { _id: objectId } },
+      {
+        $lookup: {
+          from: collections.categories,
+          localField: 'parentId',
+          foreignField: '_id',
+          as: 'parentDoc',
+        },
+      },
+      {
+        $addFields: {
+          parentId: { $ifNull: ['$parentId', null] },
+          parentName: {
+            $ifNull: [{ $arrayElemAt: ['$parentDoc.name', 0] }, null],
+          },
+        },
+      },
+      { $project: { parentDoc: 0 } },
+    ])
+    .toArray();
 
   if (!category) {
     throw new ApiError(404, 'Category not found');
@@ -75,12 +133,24 @@ export async function createCategory(payload: ICreateCategoryPayload) {
   const db = getDb();
   const col = db.collection<ICategoryDocument>(collections.categories);
 
+  const parentId = normalizeParentId(payload.parentId);
+  if (parentId) {
+    const parentExists = await col.findOne({ _id: parentId });
+    if (!parentExists) {
+      throw new ApiError(404, 'Parent category not found');
+    }
+    if (parentExists.parentId) {
+      throw new ApiError(400, 'Please select a main category as the parent');
+    }
+  }
+
   const duplicate = await col.findOne({
     name: { $regex: `^${escapeRegex(payload.name)}$`, $options: 'i' },
+    parentId: parentId ?? null,
   });
 
   if (duplicate) {
-    throw new ApiError(409, 'Category with this name already exists');
+    throw new ApiError(409, 'Category with this name already exists here');
   }
 
   const now = new Date();
@@ -88,6 +158,7 @@ export async function createCategory(payload: ICreateCategoryPayload) {
     name: payload.name,
     description: payload.description || '',
     image: payload.image || '',
+    parentId,
     isActive: payload.isActive ?? true,
     createdAt: now,
     updatedAt: now,
@@ -110,13 +181,38 @@ export async function updateCategory(id: string, payload: IUpdateCategoryPayload
     throw new ApiError(404, 'Category not found');
   }
 
-  if (payload.name !== undefined) {
+  const nextParentId =
+    payload.parentId !== undefined ? normalizeParentId(payload.parentId) : existing.parentId ?? null;
+
+  if (nextParentId) {
+    if (nextParentId.equals(objectId)) {
+      throw new ApiError(400, 'A category cannot be its own parent');
+    }
+    const parentDoc = await col.findOne({ _id: nextParentId });
+    if (!parentDoc) {
+      throw new ApiError(404, 'Parent category not found');
+    }
+    if (parentDoc.parentId) {
+      throw new ApiError(400, 'Please select a main category as the parent');
+    }
+    const hasChildren = await col.countDocuments({ parentId: objectId });
+    if (hasChildren > 0) {
+      throw new ApiError(
+        400,
+        'Cannot turn a category with subcategories into a subcategory',
+      );
+    }
+  }
+
+  const nextName = payload.name !== undefined ? payload.name : existing.name;
+  if (payload.name !== undefined || payload.parentId !== undefined) {
     const duplicate = await col.findOne({
       _id: { $ne: objectId },
-      name: { $regex: `^${escapeRegex(payload.name)}$`, $options: 'i' },
+      name: { $regex: `^${escapeRegex(nextName)}$`, $options: 'i' },
+      parentId: nextParentId,
     });
     if (duplicate) {
-      throw new ApiError(409, 'Another category with this name already exists');
+      throw new ApiError(409, 'Another category with this name already exists here');
     }
   }
 
@@ -124,6 +220,7 @@ export async function updateCategory(id: string, payload: IUpdateCategoryPayload
   if (payload.name !== undefined) updates.name = payload.name;
   if (payload.description !== undefined) updates.description = payload.description;
   if (payload.image !== undefined) updates.image = payload.image;
+  if (payload.parentId !== undefined) updates.parentId = nextParentId;
   if (payload.isActive !== undefined) updates.isActive = payload.isActive;
 
   const updated = await col.findOneAndUpdate(
@@ -143,6 +240,14 @@ export async function deleteCategory(id: string) {
   const existing = await col.findOne({ _id: objectId });
   if (!existing) {
     throw new ApiError(404, 'Category not found');
+  }
+
+  const childCount = await col.countDocuments({ parentId: objectId });
+  if (childCount > 0) {
+    throw new ApiError(
+      409,
+      'Cannot delete category while subcategories are attached to it',
+    );
   }
 
   const attachedListingsCount = await db.collection(collections.listings).countDocuments({

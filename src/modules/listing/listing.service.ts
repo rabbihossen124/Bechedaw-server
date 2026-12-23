@@ -260,7 +260,18 @@ export async function getAllListingsForAdmin(query: IAdminListingQuery) {
     match.isFeatured = query.isFeatured;
   }
   if (query.categoryId && ObjectId.isValid(query.categoryId)) {
-    match.categoryId = new ObjectId(query.categoryId);
+    const selectedCategoryId = new ObjectId(query.categoryId);
+    const childCategories = await db
+      .collection(collections.categories)
+      .find({ parentId: selectedCategoryId }, { projection: { _id: 1 } })
+      .toArray();
+    if (childCategories.length > 0) {
+      match.categoryId = {
+        $in: [selectedCategoryId, ...childCategories.map((child) => child._id)],
+      };
+    } else {
+      match.categoryId = selectedCategoryId;
+    }
   }
   if (query.search?.trim()) {
     const regex = new RegExp(escapeRegex(query.search.trim()), 'i');
@@ -414,7 +425,18 @@ export async function getPublicListings(query: IPublicListingQuery) {
   };
 
   if (query.categoryId && ObjectId.isValid(query.categoryId)) {
-    match.categoryId = new ObjectId(query.categoryId);
+    const selectedCategoryId = new ObjectId(query.categoryId);
+    const childCategories = await db
+      .collection(collections.categories)
+      .find({ parentId: selectedCategoryId }, { projection: { _id: 1 } })
+      .toArray();
+    if (childCategories.length > 0) {
+      match.categoryId = {
+        $in: [selectedCategoryId, ...childCategories.map((child) => child._id)],
+      };
+    } else {
+      match.categoryId = selectedCategoryId;
+    }
   }
 
   if (query.condition) {
