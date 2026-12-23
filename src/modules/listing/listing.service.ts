@@ -17,6 +17,65 @@ function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function buildFuzzyTokenPatterns(token: string): string[] {
+  const clean = token.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!clean) return [];
+
+  const patterns = new Set<string>();
+  const spaced = clean.split('').map(escapeRegex).join('[\\s\\-_]*');
+  patterns.add(spaced);
+
+  if (clean.length >= 4 && clean.length <= 16) {
+    // Allow 1 missing character (e.g. "ipone" -> "iphone") or 1 wrong/extra char (e.g. "laptob" -> "laptop")
+    for (let i = 0; i < clean.length; i += 1) {
+      const deleted = `${clean.slice(0, i)}${clean.slice(i + 1)}`;
+      if (deleted.length >= 3) {
+        patterns.add(deleted.split('').map(escapeRegex).join('[\\s\\-_]*'));
+      }
+      const wildcard = `${escapeRegex(clean.slice(0, i))}.{0,2}${escapeRegex(clean.slice(i + 1))}`;
+      patterns.add(wildcard);
+    }
+    for (let i = 0; i < clean.length - 1; i += 1) {
+      const swapped = `${clean.slice(0, i)}${clean[i + 1]}${clean[i]}${clean.slice(i + 2)}`;
+      patterns.add(escapeRegex(swapped));
+    }
+  }
+
+  return Array.from(patterns).slice(0, 24);
+}
+
+function buildSmartSearchFilter(rawSearch: string): Record<string, unknown> | null {
+  const trimmed = rawSearch.trim();
+  if (!trimmed) return null;
+
+  const orClauses: Record<string, unknown>[] = [];
+  const exactRegex = new RegExp(escapeRegex(trimmed), 'i');
+  orClauses.push({ title: exactRegex }, { description: exactRegex });
+
+  const collapsed = trimmed.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (collapsed.length >= 2) {
+    const flexRegex = new RegExp(collapsed.split('').map(escapeRegex).join('[\\s\\-_]*'), 'i');
+    orClauses.push({ title: flexRegex }, { description: flexRegex });
+  }
+
+  const tokens = trimmed
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2)
+    .slice(0, 5);
+
+  if (tokens.length > 0) {
+    const tokenAndClauses = tokens.map((token) => {
+      const patterns = buildFuzzyTokenPatterns(token);
+      const tokenRegex = new RegExp(patterns.join('|'), 'i');
+      return { $or: [{ title: tokenRegex }, { description: tokenRegex }] };
+    });
+    orClauses.push(tokenAndClauses.length === 1 ? tokenAndClauses[0] : { $and: tokenAndClauses });
+  }
+
+  return { $or: orClauses };
+}
+
 async function ensureActiveCategory(categoryId: string): Promise<ObjectId> {
   const db = getDb();
   const categoryObjectId = toObjectId(categoryId, 'category ID');
@@ -461,8 +520,10 @@ export async function getPublicListings(query: IPublicListingQuery) {
   }
 
   if (query.search?.trim()) {
-    const regex = new RegExp(escapeRegex(query.search.trim()), 'i');
-    match.$or = [{ title: regex }, { description: regex }];
+    const searchFilter = buildSmartSearchFilter(query.search);
+    if (searchFilter) {
+      match.$and = [...(Array.isArray(match.$and) ? match.$and : []), searchFilter];
+    }
   }
 
   let sortStage: Sort = { createdAt: -1 };
@@ -561,10 +622,56 @@ export async function getFeaturedListings(limitParam = 8) {
         $match: {
           status: { $in: ['approved', 'active'] },
           isDeleted: { $ne: true },
-          isFeatured: true,
         },
       },
-      { $sort: { createdAt: -1 } },
+      {
+        $lookup: {
+          from: collections.orders,
+          let: { listingObjId: '$_id' },
+          pipeline: [
+            {
+              $match: {
+                $expr: { $eq: ['$listingId', '$$listingObjId'] },
+                status: { $ne: 'cancelled' },
+              },
+            },
+            { $count: 'count' },
+          ],
+          as: 'orderStats',
+        },
+      },
+      {
+        $lookup: {
+          from: collections.users,
+          let: { listingStrId: { $toString: '$_id' } },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $in: ['$$listingStrId', { $ifNull: ['$wishlist', []] }],
+                },
+              },
+            },
+            { $count: 'count' },
+          ],
+          as: 'wishlistStats',
+        },
+      },
+      {
+        $addFields: {
+          orderCount: { $ifNull: [{ $arrayElemAt: ['$orderStats.count', 0] }, 0] },
+          wishlistCount: { $ifNull: [{ $arrayElemAt: ['$wishlistStats.count', 0] }, 0] },
+        },
+      },
+      {
+        $sort: {
+          orderCount: -1,
+          wishlistCount: -1,
+          isFeatured: -1,
+          views: -1,
+          createdAt: -1,
+        },
+      },
       { $limit: limit },
       {
         $lookup: {
@@ -598,6 +705,8 @@ export async function getFeaturedListings(limitParam = 8) {
           status: 1,
           isFeatured: 1,
           views: 1,
+          orderCount: 1,
+          wishlistCount: 1,
           createdAt: 1,
           category: {
             _id: '$category._id',
