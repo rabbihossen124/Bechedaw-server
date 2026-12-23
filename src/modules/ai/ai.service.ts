@@ -66,8 +66,26 @@ function detectNavigationIntent(
     return null;
   }
 
+  // Respect negations & pure questions ("jabo na", "don't go", "lagbe na", "ki ache", "kothay")
+  if (
+    /(?:jabo\s*na|jete\s*chai\s*na|jao\s*na|jau\s*na|open\s*koro\s*na|lagbe\s*na|chai\s*na|dorkar\s*nai|don'?t\s*(?:go|open|take)|do\s*not\s*(?:go|open|take)|not\s*going)/i.test(
+      lower,
+    )
+  ) {
+    return null;
+  }
+
+  const hasQuestionOnly =
+    /(?:\bki\b|\bkeno\b|\bkotha[iy]|\bkotai\b|\bkemon\b|\bhow\b|\bwhat\b|\bwhere\b|\bwhy\b|\bexplain\b|\bbolo\b|\bbolso\b|\bbolai\b|\?)/i.test(
+      lower,
+    );
+  const hasExplicitMoveCommand =
+    /(?:\b(?:go\s+to|take\s+me|navigate|redirect|open|visit)\b|\b(?:jao|jau|cholo|niye\s*jao|nie\s*jao|niye\s*jau|nie\s*jau|pathao|pathau|kholo|khule\s*dao)\b)/i.test(
+      lower,
+    );
+
   const wantsCheckout =
-    /(?:order|buy|purchase|checkout|chakout|chakoute|kinte|kinbo|oder|odder|nibo|nao)/i.test(
+    /(?:\b(?:buy|purchase|checkout|chakout|chakoute|kinbo|kinte\s*chai|order\s*korbo|oder\s*korbo|order\s*korte|oder\s*korte)\b)/i.test(
       lower,
     );
 
@@ -85,6 +103,10 @@ function detectNavigationIntent(
         label: `Checkout: ${matched.title}`,
       };
     }
+  }
+
+  if (!hasExplicitMoveCommand || (hasQuestionOnly && !hasExplicitMoveCommand)) {
+    return null;
   }
 
   if (/(?:home|hobme|hom\b|main\s*page|first\s*page|homepage)/i.test(lower)) {
@@ -106,10 +128,7 @@ function detectNavigationIntent(
   const matchedCategory = categories.find((cat) =>
     lower.includes(cat.name.toLowerCase()),
   );
-  if (
-    matchedCategory &&
-    /(?:go|open|show|page|jao|jau|nie|dekhao|visit|browse|category|catagory)/i.test(lower)
-  ) {
+  if (matchedCategory) {
     return {
       type: 'navigate',
       path: `/categories/${matchedCategory.id}`,
@@ -120,11 +139,11 @@ function detectNavigationIntent(
   if (/(?:categories|category|catagory|catagori|catagorie)/i.test(lower)) {
     return { type: 'navigate', path: '/categories', label: 'Categories Page' };
   }
-  if (/(?:browse\s*listings|all\s*products|all\s*listings|shop\s*page|listings\s*page)/i.test(lower)) {
+  if (/(?:browse\s*listings|all\s*products|all\s*listings|shop\s*page|listings\s*page|listings)/i.test(lower)) {
     return { type: 'navigate', path: '/listings', label: 'Browse Listings' };
   }
 
-  if (/(?:open|show|view|dekhao|jao|jau)/i.test(lower) && listings.length > 0) {
+  if (listings.length > 0) {
     const tokens = extractKeywords(message);
     const matched = listings.find((item) => {
       const titleLower = item.title.toLowerCase();
@@ -345,8 +364,10 @@ Personality & Language:
 - Match the customer's language naturally (English, Bengali, or Banglish).
 - Read their emotion: if upset/frustrated, empathize sincerely and cheer them up; if playful, respond warmly with light humor.
 
-Public Website Navigation (What you CAN open & read):
-- Public pages you can navigate users to by appending EXACTLY ONE tag at the very end of your reply: [NAV:/path|Short Label]
+Public Website Navigation (ONLY when the user EXPLICITLY asks to go/open/visit):
+- Understand the difference between:
+  1. **Explicit request to navigate** (e.g. "home page jao", "take me to contact", "open wishlist", "order Samsung S25") -> append EXACTLY ONE tag at the very end: [NAV:/path|Short Label]
+  2. **Normal conversation, questions, or refusal** (e.g. "home page-e ki ache?", "ami home page jabo na", "don't open it", "tell me about categories") -> **DO NOT** emit any [NAV:...] tag! Stay on the current page and just reply!
   Allowed public paths ONLY:
   - / (Home page: hero, popular products, categories, how it works, testimonials)
   - /listings (Browse & search all approved listings with category/condition/price/location filters)
@@ -464,7 +485,7 @@ export async function chatWithAssistant(payload: AiChatPayloadWithPath) {
       if (!rawText) continue;
 
       const parsed = parseActionFromReply(rawText);
-      const finalAction = parsed.action || heuristicAction;
+      const finalAction = parsed.action;
       const reply = parsed.cleanReply || rawText;
 
       const lowerReply = reply.toLowerCase();
