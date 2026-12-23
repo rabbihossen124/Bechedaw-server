@@ -17,6 +17,7 @@ import {
   sellerApplicationRoutes,
   sellerRoutes,
 } from './modules/sellerApplication/sellerApplication.routes.js';
+import { settingsRoutes } from './modules/settings/settings.routes.js';
 import { userRoutes } from './modules/user/user.routes.js';
 
 const app = express();
@@ -78,6 +79,7 @@ app.use('/api/v1/payments', paymentRoutes);
 app.use('/api/v1/reviews', reviewRoutes);
 app.use('/api/v1/analytics', analyticsRoutes);
 app.use('/api/v1/ai', aiRoutes);
+app.use('/api/v1/settings', settingsRoutes);
 
 app.use(notFoundHandler);
 app.use(globalErrorHandler);

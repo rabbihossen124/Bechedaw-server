@@ -62,4 +62,5 @@ export const collections = {
   payments: 'payments',
   reviews: 'reviews',
   sellerApplications: 'sellerApplications',
+  settings: 'settings',
 } as const;
