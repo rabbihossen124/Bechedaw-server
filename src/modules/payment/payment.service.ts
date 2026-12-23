@@ -203,10 +203,194 @@ async function finalizePaidOrder(
   return savedPayment;
 }
 
-export async function createCheckoutSession(orderId: string, buyerId: string, buyerEmail: string) {
+async function finalizeDeferredListingOrder(
+  session: Stripe.Checkout.Session,
+): Promise<{ payment: IPaymentDocument; order: IOrderDocument }> {
+  const db = getDb();
+  const ordersCol = db.collection<IOrderDocument>(collections.orders);
+  const paymentsCol = db.collection<IPaymentDocument>(collections.payments);
+  const listingsCol = db.collection<IListingDocument>(collections.listings);
+
+  const existingPaidPayment = await paymentsCol.findOne({
+    stripeSessionId: session.id,
+    status: 'paid',
+  });
+
+  if (existingPaidPayment) {
+    const existingOrder = await ordersCol.findOne({ _id: existingPaidPayment.orderId });
+    if (existingOrder) {
+      return { payment: existingPaidPayment, order: existingOrder };
+    }
+  }
+
+  const listingId = session.metadata?.listingId;
+  const buyerId = session.metadata?.buyerId;
+  const shippingAddress = session.metadata?.shippingAddress?.trim() || 'Provided at checkout';
+
+  if (!listingId || !ObjectId.isValid(listingId) || !buyerId || !ObjectId.isValid(buyerId)) {
+    throw new ApiError(400, 'Invalid checkout metadata in payment session');
+  }
+
+  const listingObjectId = new ObjectId(listingId);
+  const buyerObjectId = new ObjectId(buyerId);
+  const listing = await listingsCol.findOne({
+    _id: listingObjectId,
+    isDeleted: { $ne: true },
+  });
+
+  if (!listing) {
+    throw new ApiError(404, 'Listing associated with this payment was not found');
+  }
+
+  const now = new Date();
+  const paymentIntentId =
+    typeof session.payment_intent === 'string'
+      ? session.payment_intent
+      : session.payment_intent?.id;
+  const transactionId = paymentIntentId || session.id;
+
+  const newOrderData: Omit<IOrderDocument, '_id'> = {
+    buyerId: buyerObjectId,
+    sellerId: listing.sellerId,
+    listingId: listingObjectId,
+    amount: listing.price,
+    status: 'confirmed',
+    paymentStatus: 'paid',
+    shippingAddress,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const orderInsert = await ordersCol.insertOne(newOrderData as IOrderDocument);
+  const savedOrder: IOrderDocument = { _id: orderInsert.insertedId, ...newOrderData };
+
+  const gatewayResponse = {
+    sessionId: session.id,
+    paymentIntentId: paymentIntentId || null,
+    paymentStatus: session.payment_status,
+    customerEmail: session.customer_details?.email || null,
+    amountTotal: session.amount_total,
+    currency: session.currency,
+  };
+
+  const newPaymentData: Omit<IPaymentDocument, '_id'> = {
+    orderId: savedOrder._id,
+    buyerId: buyerObjectId,
+    sellerId: listing.sellerId,
+    transactionId,
+    stripeSessionId: session.id,
+    stripePaymentIntentId: paymentIntentId,
+    amount: listing.price,
+    currency: (session.currency || 'bdt').toUpperCase(),
+    method: 'stripe',
+    status: 'paid',
+    gatewayResponse,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const paymentInsert = await paymentsCol.insertOne(newPaymentData as IPaymentDocument);
+  const savedPayment: IPaymentDocument = { _id: paymentInsert.insertedId, ...newPaymentData };
+
+  await listingsCol.updateOne(
+    { _id: listingObjectId },
+    {
+      $set: {
+        status: 'sold',
+        isFeatured: false,
+        updatedAt: now,
+      },
+    },
+  );
+
+  return { payment: savedPayment, order: savedOrder };
+}
+
+export async function createCheckoutSession(
+  input: { orderId?: string; listingId?: string; shippingAddress?: string },
+  buyerId: string,
+  buyerEmail: string,
+) {
   const db = getDb();
   const stripe = getStripe();
-  const orderObjectId = toObjectId(orderId, 'order ID');
+  const clientBaseUrl = env.clientUrls[0] || 'http://localhost:3000';
+
+  if (input.listingId && !input.orderId) {
+    const listingObjectId = toObjectId(input.listingId, 'listing ID');
+    const listing = await db.collection<IListingDocument>(collections.listings).findOne({
+      _id: listingObjectId,
+      isDeleted: { $ne: true },
+    });
+
+    if (!listing) {
+      throw new ApiError(404, 'Listing not found');
+    }
+
+    if (listing.status !== 'approved' && listing.status !== 'active') {
+      throw new ApiError(400, 'This listing is not available for purchase');
+    }
+
+    if (listing.sellerId.toString() === buyerId) {
+      throw new ApiError(400, 'You cannot purchase your own listing');
+    }
+
+    const alreadyPaid = await db.collection<IOrderDocument>(collections.orders).findOne({
+      listingId: listingObjectId,
+      $or: [
+        { paymentStatus: 'paid' },
+        { status: { $in: ['confirmed', 'shipped', 'delivered'] } },
+      ],
+    });
+
+    if (alreadyPaid) {
+      throw new ApiError(409, 'This listing has already been purchased');
+    }
+
+    const unitAmount = Math.round(listing.price * 100);
+    if (unitAmount <= 0) {
+      throw new ApiError(400, 'Invalid listing price for payment');
+    }
+
+    const shippingAddress = input.shippingAddress?.trim() || '';
+    const session = await stripe.checkout.sessions.create({
+      mode: 'payment',
+      payment_method_types: ['card'],
+      customer_email: buyerEmail || undefined,
+      line_items: [
+        {
+          price_data: {
+            currency: 'bdt',
+            unit_amount: unitAmount,
+            product_data: {
+              name: listing.title,
+              description: `Direct purchase on Bechedaw.com`,
+              images: listing.images?.length ? [listing.images[0]] : undefined,
+            },
+          },
+          quantity: 1,
+        },
+      ],
+      metadata: {
+        listingId: listing._id.toString(),
+        buyerId,
+        sellerId: listing.sellerId.toString(),
+        shippingAddress: shippingAddress.slice(0, 300),
+      },
+      success_url: `${clientBaseUrl}/payment/success?session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url: `${clientBaseUrl}/payment/cancel?listingId=${listing._id.toString()}`,
+    });
+
+    return {
+      sessionId: session.id,
+      url: session.url,
+    };
+  }
+
+  if (!input.orderId) {
+    throw new ApiError(400, 'Order ID or listing details are required');
+  }
+
+  const orderObjectId = toObjectId(input.orderId, 'order ID');
 
   const order = await db.collection<IOrderDocument>(collections.orders).findOne({
     _id: orderObjectId,
@@ -245,7 +429,6 @@ export async function createCheckoutSession(orderId: string, buyerId: string, bu
     throw new ApiError(404, 'Listing associated with this order was not found');
   }
 
-  const clientBaseUrl = env.clientUrls[0] || 'http://localhost:3000';
   const unitAmount = Math.round(order.amount * 100);
 
   if (unitAmount <= 0) {
@@ -314,7 +497,20 @@ export async function verifyCheckoutSession(
   const session = await stripe.checkout.sessions.retrieve(sessionId);
 
   const orderId = session.metadata?.orderId;
-  if (!orderId || !ObjectId.isValid(orderId)) {
+  if (!orderId) {
+    const metadataBuyerId = session.metadata?.buyerId;
+    if (requesterRole !== 'admin' && metadataBuyerId !== requesterId) {
+      throw new ApiError(403, 'You do not have permission to verify this payment');
+    }
+
+    if (session.payment_status !== 'paid') {
+      throw new ApiError(400, `Payment not completed (status: ${session.payment_status})`);
+    }
+
+    return finalizeDeferredListingOrder(session);
+  }
+
+  if (!ObjectId.isValid(orderId)) {
     throw new ApiError(400, 'Invalid order metadata in payment session');
   }
 
@@ -375,8 +571,12 @@ export async function handleStripeWebhook(rawBody: Buffer, signature: string | u
   if (event.type === 'checkout.session.completed') {
     const session = event.data.object as Stripe.Checkout.Session;
     const orderId = session.metadata?.orderId;
-    if (orderId && ObjectId.isValid(orderId) && session.payment_status === 'paid') {
-      await finalizePaidOrder(new ObjectId(orderId), session);
+    if (session.payment_status === 'paid') {
+      if (orderId && ObjectId.isValid(orderId)) {
+        await finalizePaidOrder(new ObjectId(orderId), session);
+      } else if (session.metadata?.listingId) {
+        await finalizeDeferredListingOrder(session);
+      }
     }
   } else if (event.type === 'checkout.session.expired') {
     const session = event.data.object as Stripe.Checkout.Session;

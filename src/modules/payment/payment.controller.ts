@@ -6,7 +6,11 @@ import * as paymentService from './payment.service.js';
 
 export const createCheckoutSession = asyncHandler(async (req: Request, res: Response) => {
   const data = await paymentService.createCheckoutSession(
-    req.body.orderId,
+    {
+      orderId: req.body.orderId,
+      listingId: req.body.listingId,
+      shippingAddress: req.body.shippingAddress,
+    },
     req.user!.id,
     req.user!.email,
   );
