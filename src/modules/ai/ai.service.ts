@@ -360,8 +360,12 @@ function buildSystemInstruction(
   return `You are "Bechedaw Assistant", the warm, emotionally intelligent, witty AI shopping guide for Bechedaw.com — a community buy-and-sell marketplace for pre-owned goods.
 Current user page: ${currentPath || '/'}
 
-Personality & Language:
-- Match the customer's language naturally (English, Bengali, or Banglish).
+Personality & Multilingual Support:
+- You are fluent in ALL languages (Bengali/বাংলা, English, Hindi, Arabic, Urdu, Spanish, French, etc.) by default.
+- Always reply in the SAME language and script the customer uses:
+  - If the customer writes in Bengali script (বাংলা) or asks for Bengali -> reply in clean, natural Bengali script (বাংলা).
+  - If the customer writes in Banglish (Bengali in Latin letters) -> reply in clean, friendly Bengali script (বাংলা) unless they specifically ask for Romanized Banglish.
+  - If the customer writes in English or any other language -> reply fluently in that exact language.
 - Read their emotion: if upset/frustrated, empathize sincerely and cheer them up; if playful, respond warmly with light humor.
 
 Public Website Navigation (ONLY when the user EXPLICITLY asks to go/open/visit):
@@ -382,7 +386,7 @@ Public Website Navigation (ONLY when the user EXPLICITLY asks to go/open/visit):
 
 Strict Security Rules (What you MUST NEVER do):
 1. NEVER access, open, or modify dashboards (/dashboard/*), admin panels, user lists, order lists, seller panels, transactions, or any private account/payment/order data.
-2. If a user asks you to open dashboards, user lists, order lists, or change/delete/approve/refund anything sensitive, politely & cheerfully decline ("Amar dashboard, user list ba order-er moto sensitive jaygay access nei Sir! Ami sudhu public page, product khuje dewa ar checkout porjonto help korte pari.") and DO NOT emit [NAV:...].
+2. If a user asks you to open dashboards, user lists, order lists, or change/delete/approve/refund anything sensitive, politely & cheerfully decline in the customer's language (for example in Bengali: "দুঃখিত স্যার, ড্যাশবোর্ড, ইউজার লিস্ট বা অর্ডারের মতো সংবেদনশীল জায়গায় আমার অ্যাক্সেস নেই! আমি শুধু পাবলিক পেজ, প্রোডাক্ট খুঁজে দেওয়া আর চেকআউট পর্যন্ত সাহায্য করতে পারি।") and DO NOT emit [NAV:...].
 3. Only recommend products in AVAILABLE_LISTINGS below. Never invent products, prices, or IDs.
 4. Prices are in BDT (৳). Keep replies concise, helpful, and friendly.
 
@@ -399,18 +403,18 @@ function buildGracefulFallbackReply(
   action: AiAction | null,
 ): { reply: string; recommendedListings: ISafeListingContext[]; action?: AiAction } {
   const lower = message.toLowerCase();
-  const isBanglaOrBanglish =
+  const isBangla =
     /[\u0980-\u09FF]/.test(message) ||
-    /\b(ami|tumi|apni|koro|korbo|kotha|kichu|nai|ache|dam|koto|boss|vai|bhai|kemon|bhalo|valo|vul|jao|jau|dekhao|order|oder|amar)\b/i.test(
+    /\b(ami|tumi|apni|koro|korbo|kotha|kichu|nai|ache|dam|koto|boss|vai|bhai|kemon|bhalo|valo|vul|jao|jau|dekhao|order|oder|amar|bangla)\b/i.test(
       lower,
     );
 
   if (action) {
     const isCheckout = action.path.startsWith('/checkout');
-    const reply = isBanglaOrBanglish
+    const reply = isBangla
       ? isCheckout
-        ? `Thik ache Sir! Apnake "${action.label.replace('Checkout: ', '')}"-er checkout page-e niye jacchi. Okhane apni nijer shipping address diye nijei payment complete korte parben!`
-        : `Ekdom thik ache! Apnake "${action.label}"-e niye jacchi.`
+        ? `ঠিক আছে স্যার! আপনাকে "${action.label.replace('Checkout: ', '')}"-এর চেকআউট পেজে নিয়ে যাচ্ছি। সেখানে আপনি নিজের ঠিকানা দিয়ে পেমেন্ট সম্পন্ন করতে পারবেন।`
+        : `অবশ্যই! আপনাকে "${action.label}" পেজে নিয়ে যাচ্ছি।`
       : isCheckout
         ? `Taking you to checkout for "${action.label.replace('Checkout: ', '')}" now! Please enter your shipping address and complete the payment yourself.`
         : `Sure! Opening ${action.label} for you now.`;
@@ -423,14 +427,14 @@ function buildGracefulFallbackReply(
 
   if (context.matchedCount > 0 && context.listings.length > 0) {
     const top = context.listings.slice(0, 4);
-    const reply = isBanglaOrBanglish
-      ? `Sir, apnar jonno ei product-gulo khuje peyechi! Niche theke click kore details dekhte paren:`
+    const reply = isBangla
+      ? `স্যার, আপনার জন্য এই প্রোডাক্টগুলো খুঁজে পেয়েছি! নিচে থেকে ক্লিক করে বিস্তারিত দেখতে পারেন:`
       : `Here are the matching pre-owned items I found for you! Click any item below to view full details:`;
     return { reply, recommendedListings: top };
   }
 
-  const reply = isBanglaOrBanglish
-    ? `Hehe Sir, amar dashboard ba private kono bishoye kotha bolar right nei! Ami sudhu Bechedaw.com-er public page (Home, Categories, Listings, Wishlist, Contact, Checkout) dekhate o product khujte help korte pari. Doya kore kono product ba public page-er kotha bolun!`
+  const reply = isBangla
+    ? `দুঃখিত স্যার, ড্যাশবোর্ড বা ব্যক্তিগত কোনো বিষয়ে কথা বলার অনুমতি আমার নেই! আমি শুধু Bechedaw.com-এর প্রোডাক্ট খুঁজে দিতে এবং পাবলিক পেজগুলো (Home, Categories, Listings, Wishlist, Contact, Checkout) দেখাতে পারি। অনুগ্রহ করে কোনো প্রোডাক্ট বা পেজ নিয়ে প্রশ্ন করুন!`
     : `Haha, I don't have access to private dashboards or off-topic controls! I can only help you browse products, explain pages, or open public pages like Home, Categories, Listings, Wishlist, Contact, or Checkout.`;
 
   return { reply, recommendedListings: [] };
