@@ -119,17 +119,10 @@ export async function createOrder(buyerId: string, payload: ICreateOrderPayload)
   }
 
   const ordersCol = db.collection<IOrderDocument>(collections.orders);
+  const currentStock = typeof listing.stock === 'number' ? listing.stock : 1;
 
-  const alreadyPurchased = await ordersCol.findOne({
-    listingId: listingObjectId,
-    $or: [
-      { paymentStatus: 'paid' },
-      { status: { $in: ['confirmed', 'shipped', 'delivered'] } },
-    ],
-  });
-
-  if (alreadyPurchased) {
-    throw new ApiError(409, 'This listing has already been purchased');
+  if (currentStock <= 0) {
+    throw new ApiError(409, 'This listing is currently out of stock');
   }
 
   const existingPendingOrder = await ordersCol.findOne({

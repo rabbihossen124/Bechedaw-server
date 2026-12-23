@@ -14,6 +14,7 @@ export interface IListingDocument {
   location: string;
   sellerId: ObjectId;
   status: ListingStatus;
+  stock?: number;
   isFeatured: boolean;
   views: number;
   isDeleted?: boolean;
@@ -29,6 +30,7 @@ export interface ICreateListingPayload {
   categoryId: string;
   condition: ListingCondition;
   location: string;
+  stock?: number;
 }
 
 export interface IUpdateListingPayload {
@@ -39,6 +41,7 @@ export interface IUpdateListingPayload {
   categoryId?: string;
   condition?: ListingCondition;
   location?: string;
+  stock?: number;
 }
 
 export interface ISellerListingQuery {

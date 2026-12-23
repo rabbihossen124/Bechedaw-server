@@ -107,6 +107,7 @@ export async function createListing(sellerId: string, payload: ICreateListingPay
     location: payload.location,
     sellerId: sellerObjectId,
     status: 'pending',
+    stock: typeof payload.stock === 'number' ? Math.max(1, Math.floor(payload.stock)) : 1,
     isFeatured: false,
     views: 0,
     isDeleted: false,
@@ -169,6 +170,7 @@ export async function getSellerListings(sellerId: string, query: ISellerListingQ
             location: 1,
             sellerId: 1,
             status: 1,
+            stock: { $ifNull: ['$stock', 1] },
             isFeatured: 1,
             views: 1,
             createdAt: 1,
@@ -213,8 +215,11 @@ export async function updateSellerListing(
     throw new ApiError(403, 'You can only update your own listings');
   }
 
-  if (existing.status === 'sold') {
-    throw new ApiError(400, 'Sold listings cannot be edited');
+  const isRestocking =
+    existing.status === 'sold' && typeof payload.stock === 'number' && payload.stock > 0;
+
+  if (existing.status === 'sold' && !isRestocking) {
+    throw new ApiError(400, 'Sold listings can only be updated when restocking with stock > 0');
   }
 
   const activeOrderCount = await db.collection(collections.orders).countDocuments({
@@ -236,11 +241,16 @@ export async function updateSellerListing(
   if (payload.price !== undefined) updates.price = payload.price;
   if (payload.condition !== undefined) updates.condition = payload.condition;
   if (payload.location !== undefined) updates.location = payload.location;
+  if (payload.stock !== undefined) {
+    updates.stock = Math.max(0, Math.floor(payload.stock));
+  }
   if (payload.categoryId !== undefined) {
     updates.categoryId = await ensureActiveCategory(payload.categoryId);
   }
 
-  if (existing.status === 'rejected') {
+  if (isRestocking) {
+    updates.status = 'approved';
+  } else if (existing.status === 'rejected') {
     updates.status = 'pending';
   }
 
@@ -393,6 +403,7 @@ export async function getAllListingsForAdmin(query: IAdminListingQuery) {
             location: 1,
             sellerId: 1,
             status: 1,
+            stock: { $ifNull: ['$stock', 1] },
             isFeatured: 1,
             views: 1,
             createdAt: 1,
@@ -580,6 +591,7 @@ export async function getPublicListings(query: IPublicListingQuery) {
             location: 1,
             sellerId: 1,
             status: 1,
+            stock: { $ifNull: ['$stock', 1] },
             isFeatured: 1,
             views: 1,
             createdAt: 1,

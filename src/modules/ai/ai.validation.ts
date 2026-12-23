@@ -7,6 +7,7 @@ export const aiChatSchema = z.object({
       .trim()
       .min(1, 'Message cannot be empty')
       .max(1000, 'Message is too long (max 1000 characters)'),
+    currentPath: z.string().trim().max(200).optional(),
     history: z
       .array(
         z.object({

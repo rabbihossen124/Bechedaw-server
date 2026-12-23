@@ -16,6 +16,7 @@ export const createListingSchema = z.object({
     categoryId: z.string().trim().min(1, 'Category is required'),
     condition: conditionEnum,
     location: z.string().trim().min(2, 'Location is required').max(120),
+    stock: z.number().int().min(1, 'Stock must be at least 1').max(9999).optional(),
   }),
 });
 
@@ -34,6 +35,7 @@ export const updateListingSchema = z.object({
       categoryId: z.string().trim().min(1, 'Category is required').optional(),
       condition: conditionEnum.optional(),
       location: z.string().trim().min(2, 'Location is required').max(120).optional(),
+      stock: z.number().int().min(0, 'Stock cannot be negative').max(9999).optional(),
     })
     .refine(
       (data) => Object.values(data).some((value) => value !== undefined),

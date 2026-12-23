@@ -189,12 +189,15 @@ async function finalizePaidOrder(
     },
   );
 
+  const listingDoc = await listingsCol.findOne({ _id: order.listingId });
+  const nextStock = Math.max(0, (typeof listingDoc?.stock === 'number' ? listingDoc.stock : 1) - 1);
+
   await listingsCol.updateOne(
     { _id: order.listingId },
     {
       $set: {
-        status: 'sold',
-        isFeatured: false,
+        stock: nextStock,
+        ...(nextStock <= 0 ? { status: 'sold', isFeatured: false } : {}),
         updatedAt: now,
       },
     },
@@ -292,12 +295,14 @@ async function finalizeDeferredListingOrder(
   const paymentInsert = await paymentsCol.insertOne(newPaymentData as IPaymentDocument);
   const savedPayment: IPaymentDocument = { _id: paymentInsert.insertedId, ...newPaymentData };
 
+  const nextStock = Math.max(0, (typeof listing.stock === 'number' ? listing.stock : 1) - 1);
+
   await listingsCol.updateOne(
     { _id: listingObjectId },
     {
       $set: {
-        status: 'sold',
-        isFeatured: false,
+        stock: nextStock,
+        ...(nextStock <= 0 ? { status: 'sold', isFeatured: false } : {}),
         updatedAt: now,
       },
     },
@@ -346,16 +351,9 @@ export async function createCheckoutSession(
       throw new ApiError(400, 'You cannot purchase your own listing');
     }
 
-    const alreadyPaid = await db.collection<IOrderDocument>(collections.orders).findOne({
-      listingId: listingObjectId,
-      $or: [
-        { paymentStatus: 'paid' },
-        { status: { $in: ['confirmed', 'shipped', 'delivered'] } },
-      ],
-    });
-
-    if (alreadyPaid) {
-      throw new ApiError(409, 'This listing has already been purchased');
+    const currentStock = typeof listing.stock === 'number' ? listing.stock : 1;
+    if (currentStock <= 0) {
+      throw new ApiError(409, 'This listing is currently out of stock');
     }
 
     const unitAmount = Math.round(listing.price * 100);
