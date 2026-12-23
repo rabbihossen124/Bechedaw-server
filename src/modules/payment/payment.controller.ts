@@ -5,6 +5,9 @@ import { PaymentRecordStatus } from './payment.interface.js';
 import * as paymentService from './payment.service.js';
 
 export const createCheckoutSession = asyncHandler(async (req: Request, res: Response) => {
+  const requestOrigin =
+    typeof req.headers.origin === 'string' ? req.headers.origin.replace(/\/+$/, '') : undefined;
+
   const data = await paymentService.createCheckoutSession(
     {
       orderId: req.body.orderId,
@@ -13,6 +16,7 @@ export const createCheckoutSession = asyncHandler(async (req: Request, res: Resp
     },
     req.user!.id,
     req.user!.email,
+    requestOrigin,
   );
   sendResponse(res, {
     statusCode: 201,

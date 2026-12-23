@@ -306,14 +306,26 @@ async function finalizeDeferredListingOrder(
   return { payment: savedPayment, order: savedOrder };
 }
 
+function resolveClientBaseUrl(requestOrigin?: string): string {
+  if (requestOrigin && env.clientUrls.includes(requestOrigin)) {
+    return requestOrigin;
+  }
+  if (env.betterAuthUrl && !env.betterAuthUrl.includes('localhost')) {
+    return env.betterAuthUrl;
+  }
+  const prodOrigin = env.clientUrls.find((url) => !url.includes('localhost'));
+  return prodOrigin || env.clientUrls[0] || 'http://localhost:3000';
+}
+
 export async function createCheckoutSession(
   input: { orderId?: string; listingId?: string; shippingAddress?: string },
   buyerId: string,
   buyerEmail: string,
+  requestOrigin?: string,
 ) {
   const db = getDb();
   const stripe = getStripe();
-  const clientBaseUrl = env.clientUrls[0] || 'http://localhost:3000';
+  const clientBaseUrl = resolveClientBaseUrl(requestOrigin);
 
   if (input.listingId && !input.orderId) {
     const listingObjectId = toObjectId(input.listingId, 'listing ID');
