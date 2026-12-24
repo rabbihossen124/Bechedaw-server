@@ -2,6 +2,7 @@ import { collections, getDb } from '../../config/db.js';
 
 export interface ISiteSettingsPayload {
   heroImage?: string;
+  heroImages?: string[];
   heroEyebrow?: string;
   heroTitle?: string;
   heroDescription?: string;
@@ -9,6 +10,7 @@ export interface ISiteSettingsPayload {
 
 export const DEFAULT_SITE_SETTINGS = {
   heroImage: '/images/hero-banner.jpg',
+  heroImages: ['/images/hero-banner.jpg'],
   heroEyebrow: 'Verified Community Marketplace',
   heroTitle: 'Quality Pre-Owned Finds, Trusted Locally.',
   heroDescription:
@@ -19,11 +21,20 @@ export async function getSiteSettings() {
   const db = getDb();
   const doc = await db.collection(collections.settings).findOne({ key: 'site' });
 
+  const rawImages = Array.isArray(doc?.heroImages)
+    ? doc.heroImages.filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+    : [];
+
+  const singleFallback =
+    typeof doc?.heroImage === 'string' && doc.heroImage.trim()
+      ? doc.heroImage.trim()
+      : DEFAULT_SITE_SETTINGS.heroImage;
+
+  const heroImages = rawImages.length > 0 ? rawImages : [singleFallback];
+
   return {
-    heroImage:
-      typeof doc?.heroImage === 'string' && doc.heroImage.trim()
-        ? doc.heroImage
-        : DEFAULT_SITE_SETTINGS.heroImage,
+    heroImage: heroImages[0],
+    heroImages,
     heroEyebrow:
       typeof doc?.heroEyebrow === 'string' && doc.heroEyebrow.trim()
         ? doc.heroEyebrow
@@ -46,9 +57,18 @@ export async function updateSiteSettings(payload: ISiteSettingsPayload) {
     updatedAt: new Date(),
   };
 
-  if (payload.heroImage !== undefined) {
-    updates.heroImage = payload.heroImage.trim() || DEFAULT_SITE_SETTINGS.heroImage;
+  if (payload.heroImages !== undefined) {
+    const cleaned = payload.heroImages.map((u) => u.trim()).filter(Boolean);
+    if (cleaned.length > 0) {
+      updates.heroImages = cleaned;
+      updates.heroImage = cleaned[0];
+    }
+  } else if (payload.heroImage !== undefined) {
+    const img = payload.heroImage.trim() || DEFAULT_SITE_SETTINGS.heroImage;
+    updates.heroImage = img;
+    updates.heroImages = [img];
   }
+
   if (payload.heroEyebrow !== undefined) updates.heroEyebrow = payload.heroEyebrow.trim();
   if (payload.heroTitle !== undefined) updates.heroTitle = payload.heroTitle.trim();
   if (payload.heroDescription !== undefined) {
